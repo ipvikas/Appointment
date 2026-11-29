@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Appointment Manager</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--tx:#1b1f24;--mu:#667085;--bd:#e3e6ea;--ac:#0f766e;--acx:#fff;--wa:#fff7e0;--er:#b42318;--ok:#067647;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#111418;--card:#1a1f26;--tx:#e8eaed;--mu:#98a2b3;--bd:#2d343d;--ac:#2dd4bf;--acx:#06201d;--wa:#2a2410;--er:#f97066;--ok:#47cd89;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#111418;--card:#1a1f26;--tx:#e8eaed;--mu:#98a2b3;--bd:#2d343d;--ac:#2dd4bf;--acx:#06201d;--wa:#2a2410;--er:#f97066;--ok:#47cd89;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+main{max-width:860px;margin:0 auto;padding:14px}
+header{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px}
+h1{font-size:19px;margin:0}h2{font-size:16px;margin:0 0 8px}
+.badge{font-size:12px;padding:2px 9px;border-radius:99px;background:var(--ac);color:var(--acx)}
+nav{display:flex;gap:6px;overflow-x:auto;margin-bottom:12px}
+nav button{white-space:nowrap}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:14px;margin-bottom:12px}
+button,input,select,textarea{font:inherit;color:inherit;background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:7px 11px}
+button{cursor:pointer}button.p,nav button.on{background:var(--ac);color:var(--acx);border-color:var(--ac)}
+button.d{color:var(--er)}button:disabled{opacity:.5}
+textarea{width:100%;min-height:90px}input[type=text],input[type=tel],input[type=email],input[type=number],input[type=date],input[type=time],select{max-width:100%}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}
+.slots{display:flex;flex-wrap:wrap;gap:6px}.slots button.t{background:var(--card)}.slots button.x{opacity:.35;text-decoration:line-through}
+.mu{color:var(--mu);font-size:13px}.st{font-size:12px;padding:2px 8px;border-radius:6px;border:1px solid var(--bd)}
+.ok{color:var(--ok)}.er{color:var(--er)}
+.note{background:var(--wa);border-radius:8px;padding:8px 10px;margin:6px 0;font-size:13px}
+.bk{border-top:1px solid var(--bd);padding:10px 0}.bk:first-child{border-top:0}
+img.rx{max-width:100%;max-height:260px;border-radius:8px;cursor:zoom-in;border:1px solid var(--bd)}
+a{color:var(--ac)}
+</style></head><body><main>
+<header><h1>📅 Appointment Manager</h1><span class="badge" id="role">…</span></header>
+<div id="msg" class="note" hidden></div>
+<nav id="nav"></nav><div id="view"></div>
+</main>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const S={avail:{},taken:{},settings:{},bks:{},notes:{},tab:'',date:'',host:false,uid:null,db:null,ready:false};
+const SLOT=10, today=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
+const addDays=(ds,n)=>{const d=new Date(ds+'T00:00');d.setDate(d.getDate()+n);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
+const mins=t=>+t.slice(0,2)*60+ +t.slice(3), hm=m=>String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
+const key=(d,t)=>d+'_'+t.replace(':','');
+const fmtD=d=>new Date(d+'T00:00').toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short',year:'numeric'});
+function toast(t){const m=$('#msg');m.textContent=t;m.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>m.hidden=true,4000)}
+function slotsFor(d){const a=S.avail[d];if(!a)return[];const out=[];(a.windows||[]).forEach(w=>{for(let m=mins(w[0]);m+SLOT<=mins(w[1]);m+=SLOT)out.push(hm(m))});return[...new Set(out)].sort()}
+function state(d,t){const x=S.taken[key(d,t)];if(x&&x.status!=='CANCELLED'&&!(x.status==='HOLD'&&x.holdUntil<Date.now()))return 'taken';
+ if((S.avail[d].blocked||[]).includes(t))return 'blocked';if(d===today()){const n=new Date();if(mins(t)<=n.getHours()*60+n.getMinutes())return 'past'}if(d<today())return 'past';return 'free'}
+const myItems=()=>(S.bks[S.uid]?.items)||[];
+async function saveBk(uid,doc){await S.db.doc('bookings/'+uid).set(doc)}
+const upiLink=(b)=>`upi://pay?pa=${encodeURIComponent(S.settings.vpa||'')}&pn=${encodeURIComponent(S.settings.name||'Host')}&am=${S.settings.fee||0}&cu=INR&tn=${b.id}`;
+const waLink=(ph,txt)=>`https://wa.me/${String(ph||'').replace(/\D/g,'')}?text=${encodeURIComponent(txt)}`;
+const confirmTxt=(b)=>`✅ Booking confirmed\nID: ${b.id}\nDate: ${fmtD(b.date)}\nTime: ${b.time} (10 min)\nSee you then!`;
+
+/* ====== CONFIG: paste your Firebase web config and your own email ====== */
+const firebaseConfig = {
+  apiKey: "AIzaSyC3RbmIk_wPTNQVuYmci5_zf4SB6ET5sBg",
+  authDomain: "appointment-6aedf.firebaseapp.com",
+  projectId: "appointment-6aedf",
+  storageBucket: "appointment-6aedf.firebasestorage.app",
+  messagingSenderId: "991274534845",
+  appId: "1:991274534845:web:4fe3d3c5a6c695ae6774d4",
+  measurementId: "G-B9J8MMPJYR"
+};
+const HOST_EMAIL="ipvikas@gmail.com"; // must match the email in firestore.rules
+/* ======================================================================= */
+firebase.initializeApp(firebaseConfig);const auth=firebase.auth();
+function loginView(){$('#role').textContent='signed out';$('#nav').innerHTML='';
+ V(`<div class="card"><h2>Sign in to book or manage appointments</h2><div class="row"><button class="p" id="g">Continue with Google</button></div>
+ <p class="mu">or get a sign-in link by email</p><div class="row"><input id="em" type="email" placeholder="you@example.com"><button id="el">Email me a link</button></div></div>`);
+ $('#g').onclick=()=>auth.signInWithPopup(new firebase.auth.GoogleAuthProvider()).catch(e=>toast(e.message));
+ $('#el').onclick=async()=>{const e=$('#em').value.trim();if(!e)return toast('Enter your email');
+  try{await auth.sendSignInLinkToEmail(e,{url:location.href.split('?')[0].split('#')[0],handleCodeInApp:true});localStorage.setItem('emailForSignIn',e);toast('Link sent. Open it on this device.')}catch(x){toast(x.message)}};
+}
+async function init(){
+ if(auth.isSignInWithEmailLink(location.href)){const em=localStorage.getItem('emailForSignIn')||prompt('Confirm your email');try{await auth.signInWithEmailLink(em,location.href);history.replaceState(null,'',location.pathname)}catch(e){toast(e.message)}}
+ auth.onAuthStateChanged(u=>{if(!u){S.ready=false;loginView();return}start(u)});
+}
+function start(u){
+ const db=S.db=firebase.firestore();S.uid=u.uid;S.me={name:u.displayName||'',email:u.email};
+ S.host=!!u.email&&u.emailVerified&&u.email.toLowerCase()===HOST_EMAIL.toLowerCase();
+ $('#role').textContent=S.host?'Host':'Attendee';S.tab=S.host?'bookings':'book';S.date=today();
+ if(!$('#so')){const b=document.createElement('button');b.id='so';b.textContent='Sign out';b.onclick=()=>auth.signOut().then(()=>location.reload());$('header').appendChild(b)}
+ const sub=(p,fn)=>db.collection(p).onSnapshot(s=>{fn(s);render()},e=>toast('Sync error: '+e.message));
+ sub('avail',s=>{S.avail={};s.docs.forEach(d=>S.avail[d.id]=d.data())});
+ sub('taken',s=>{S.taken={};s.docs.forEach(d=>S.taken[d.id]=d.data())});
+ db.doc('settings/main').onSnapshot(s=>{S.settings=s.data()||{};render()});
+ if(S.host){sub('bookings',s=>{S.bks={};s.docs.forEach(d=>S.bks[d.id]=d.data())});sub('notes',s=>{S.notes={};s.docs.forEach(d=>S.notes[d.id]=d.data())})}
+ else{db.doc('bookings/'+S.uid).onSnapshot(s=>{S.bks[S.uid]=s.data()||{};render()},e=>toast(e.message));db.doc('notes/'+S.uid).onSnapshot(s=>{S.notes[S.uid]=s.data()||{};render()},e=>toast(e.message))}
+ S.ready=true;render();
+}
+function shrink(f){return new Promise((res,rej)=>{const im=new Image();im.onload=()=>{const k=Math.min(1,900/Math.max(im.width,im.height)),c=document.createElement('canvas');c.width=im.width*k;c.height=im.height*k;c.getContext('2d').drawImage(im,0,0,c.width,c.height);res(c.toDataURL('image/jpeg',.6))};im.onerror=()=>rej(new Error('Bad image'));im.src=URL.createObjectURL(f)})}
+function render(){
+ if(!S.ready)return;
+ const tabs=S.host?[['bookings','Bookings'],['avail','Availability'],['patients','Patients'],['settings','Settings']]:[['book','Book a slot'],['mine','My visits & records']];
+ $('#nav').innerHTML=tabs.map(t=>`<button data-t="${t[0]}" class="${S.tab===t[0]?'on':''}">${t[1]}</button>`).join('');
+ $('#nav').querySelectorAll('button').forEach(b=>b.onclick=()=>{S.tab=b.dataset.t;render()});
+ if(document.activeElement&&/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)&&document.activeElement.dataset.keep)return;
+ ({bookings:vBookings,avail:vAvail,patients:vPatients,settings:vSettings,book:vBook,mine:vMine})[S.tab]();
+}
+const V=h=>$('#view').innerHTML=h;
+function allBookings(){const o=[];Object.entries(S.bks).forEach(([uid,u])=>(u.items||[]).forEach(b=>o.push({...b,uid,name:u.name,phone:u.phone,email:u.email})));return o.sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time))}
+const stBadge=s=>`<span class="st ${s==='CONFIRMED'||s==='COMPLETED'?'ok':s==='CANCELLED'?'er':''}">${s.replace('_',' ')}</span>`;
+
+/* ---------- HOST ---------- */
+function vBookings(){
+ const list=allBookings().filter(b=>b.date>=today()||['PAYMENT_SUBMITTED','CONFIRMED'].includes(b.status));
+ V(`<div class="card"><h2>Bookings (${list.length})</h2>${list.length?list.map(b=>`<div class="bk"><b>${esc(b.name)}</b> · ${fmtD(b.date)} ${b.time} ${stBadge(b.status)}
+ <div class="mu">ID ${b.id} · ${esc(b.phone||'')} · ${esc(b.email||'')}${b.utr?' · UTR '+esc(b.utr):''}</div>
+ <div class="row">${b.status==='PAYMENT_SUBMITTED'?`<button class="p" data-a="conf" data-u="${b.uid}" data-i="${b.id}">Confirm payment</button>`:''}
+ ${b.status==='CONFIRMED'?`<button data-a="done" data-u="${b.uid}" data-i="${b.id}">Mark completed</button><button data-a="noshow" data-u="${b.uid}" data-i="${b.id}">No-show</button>`:''}
+ ${['CONFIRMED','PENDING_PAYMENT','PAYMENT_SUBMITTED'].includes(b.status)?`<button class="d" data-a="cancel" data-u="${b.uid}" data-i="${b.id}">Cancel</button>`:''}
+ ${b.status==='CONFIRMED'?`<a href="${waLink(b.phone,confirmTxt(b))}" target="_blank" rel="noopener"><button>WhatsApp</button></a><a href="mailto:${encodeURIComponent(b.email||'')}?subject=${encodeURIComponent('Booking confirmed '+b.id)}&body=${encodeURIComponent(confirmTxt(b))}"><button>Email</button></a>`:''}</div></div>`).join(''):'<p class="mu">No bookings yet.</p>'}</div>`);
+ $('#view').querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>hostAct(b.dataset.a,b.dataset.u,b.dataset.i));
+}
+async function hostAct(a,uid,id){
+ const u=S.bks[uid],it=u.items.find(x=>x.id===id);
+ it.status={conf:'CONFIRMED',done:'COMPLETED',noshow:'NO_SHOW',cancel:'CANCELLED'}[a];
+ try{await saveBk(uid,u);
+  if(a==='cancel')await S.db.doc('taken/'+key(it.date,it.time)).set({by:uid,status:'CANCELLED'});
+  toast(a==='conf'?'Confirmed. Use the WhatsApp/Email buttons to send the same date & time to the attendee.':'Updated')}catch(e){toast('Failed: '+e.message)}
+}
+function vAvail(){
+ const d=S.date,a=S.avail[d]||{windows:[],blocked:[]},sl=slotsFor(d);
+ const up=Object.keys(S.avail).filter(k=>k>=today()).sort();
+ V(`<div class="card"><h2>Set availability</h2><div class="row"><input type="date" id="ad" value="${d}" min="${today()}">
+ <input type="time" id="as" value="10:00" step="600"><span>to</span><input type="time" id="ae" value="13:00" step="600"><button class="p" id="addw">Add window</button></div>
+ <div class="row"><span class="mu">Copy to next</span><input type="number" id="rep" value="0" min="0" max="52" style="width:70px"><span class="mu">same weekdays (weekly repeat)</span></div>
+ <p class="mu">Windows on ${fmtD(d)}: ${(a.windows||[]).map((w,i)=>`${w[0]}–${w[1]} <button class="d" data-rw="${i}">✕</button>`).join(' ')||'none'}</p>
+ ${sl.length?`<p class="mu">Tap a slot to block/unblock it (10-min slots):</p><div class="slots">${sl.map(t=>`<button class="t ${(a.blocked||[]).includes(t)?'x':''}" data-b="${t}">${t}</button>`).join('')}</div>`:''}</div>
+ <div class="card"><h2>Upcoming open dates</h2><div class="slots">${up.map(k=>`<button data-d="${k}" class="${k===d?'p':''}">${fmtD(k)}</button>`).join('')||'<span class="mu">None yet</span>'}</div></div>`);
+ $('#ad').onchange=e=>{S.date=e.target.value;vAvail()};
+ $('#addw').onclick=async()=>{const s=$('#as').value,e=$('#ae').value,n=+$('#rep').value||0;if(!s||!e||mins(e)<=mins(s))return toast('Invalid time range');
+  for(let i=0;i<=n;i++){const dd=addDays(d,i*7),cur=S.avail[dd]||{windows:[],blocked:[]};await S.db.doc('avail/'+dd).set({windows:[...cur.windows,[s,e]],blocked:cur.blocked||[]})}toast('Availability saved')};
+ $('#view').querySelectorAll('[data-rw]').forEach(b=>b.onclick=()=>{a.windows.splice(+b.dataset.rw,1);S.db.doc('avail/'+d).set(a)});
+ $('#view').querySelectorAll('[data-b]').forEach(b=>b.onclick=()=>{const t=b.dataset.b,bl=a.blocked||[];a.blocked=bl.includes(t)?bl.filter(x=>x!==t):[...bl,t];S.db.doc('avail/'+d).set(a)});
+ $('#view').querySelectorAll('[data-d]').forEach(b=>b.onclick=()=>{S.date=b.dataset.d;vAvail()});
+}
+function vPatients(){
+ const ids=Object.keys(S.bks);
+ V(`<div class="card"><h2>Patients (${ids.length})</h2>${ids.map(id=>`<div class="bk"><b>${esc(S.bks[id].name)}</b> <span class="mu">${esc(S.bks[id].phone||'')}</span>
+ ${recordsHtml(id)}
+ <details><summary>Add consultation record</summary><textarea data-keep="1" id="n_${id}" placeholder="Decisions, pointers, prescription…"></textarea>
+ <div class="row"><label>Follow-up in <input data-keep="1" type="number" id="f_${id}" min="0" style="width:70px"> days</label><input data-keep="1" type="file" id="i_${id}" accept="image/*"><button class="p" data-s="${id}">Save record</button></div></details></div>`).join('')||'<p class="mu">Patients appear after their first booking.</p>'}</div>`);
+ $('#view').querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>saveRec(b.dataset.s,b));
+}
+function recordsHtml(uid){const r=(S.notes[uid]?.recs)||[];if(!r.length)return '<div class="mu">No records yet.</div>';
+ return r.slice().reverse().map(x=>`<div class="note"><b>${fmtD(x.date)}</b>${x.follow?` · follow-up in ${x.follow} d`:''}<div style="white-space:pre-wrap">${esc(x.text)}</div>${x.img?`<img class="rx" src="${x.img}" alt="Prescription" onclick="this.style.maxHeight=this.style.maxHeight==='none'?'260px':'none'">`:''}</div>`).join('')}
+async function saveRec(uid,btn){
+ const text=$('#n_'+uid).value.trim(),follow=+$('#f_'+uid).value||0,f=$('#i_'+uid).files[0];if(!text&&!f)return toast('Add notes or an image');
+ btn.disabled=true;let img=null;
+ try{if(f)img=await shrink(f)
+  const cur=S.notes[uid]?.recs||[];await S.db.doc('notes/'+uid).set({recs:[...cur,{date:today(),text,follow,img,ts:Date.now()}]});toast('Record saved (visible only to you and this patient)')}
+ catch(e){toast('Failed: '+(e.message||e.code))}btn.disabled=false;
+}
+function vSettings(){const s=S.settings;
+ V(`<div class="card"><h2>Payment & contact settings</h2><div class="row"><input data-keep="1" id="s1" type="text" placeholder="UPI ID (VPA)" value="${esc(s.vpa||'')}"><input data-keep="1" id="s2" type="text" placeholder="Payee name" value="${esc(s.name||'')}"><input data-keep="1" id="s3" type="number" placeholder="Fee ₹" value="${esc(s.fee||'')}" style="width:100px"></div>
+ <div class="row"><input data-keep="1" id="s4" type="text" placeholder="Hold minutes (default 10)" value="${esc(s.hold||10)}" style="width:150px"><button class="p" id="sv">Save</button></div>
+ <p class="mu">Each booking gets a unique UPI QR. Attendees pay, enter their UTR, and you confirm. Notifications use one-tap WhatsApp / email links (free, no server).</p></div>`);
+ $('#sv').onclick=async()=>{await S.db.doc('settings/main').set({vpa:$('#s1').value.trim(),name:$('#s2').value.trim(),fee:+$('#s3').value||0,hold:+$('#s4').value||10});toast('Saved')};
+}
+
+/* ---------- ATTENDEE ---------- */
+function recommend(){
+ const recs=S.notes[S.uid]?.recs||[],last=recs[recs.length-1];if(!last||!last.follow)return[];
+ const target=addDays(last.date,last.follow),hrs=myItems().filter(b=>b.status!=='CANCELLED').map(b=>mins(b.time)/60);
+ const pref=hrs.length?hrs.reduce((a,b)=>a+b)/hrs.length:null,c=[];
+ for(let i=0;i<60;i++){const d=addDays(today(),i);if(!S.avail[d])continue;slotsFor(d).forEach(t=>{if(state(d,t)==='free'){const gap=Math.max(0,(new Date(d)-new Date(target))/864e5);const early=d<target?5:0;c.push({d,t,score:gap*10+early+(pref==null?0:Math.abs(mins(t)/60-pref)),why:d>=target?`Right after your ${last.follow}-day follow-up`:'Earliest available'})}})}
+ return c.sort((a,b)=>a.score-b.score).slice(0,3);
+}
+function vBook(){
+ const d=S.date,rec=recommend(),sl=S.avail[d]?slotsFor(d):[],me=S.bks[S.uid]||{};
+ V(`${rec.length?`<div class="card"><h2>⭐ Recommended for your follow-up</h2><div class="slots">${rec.map(r=>`<button class="p" data-bk="${r.d}|${r.t}">${fmtD(r.d)} ${r.t}</button>`).join('')}</div><div class="mu">${esc(rec[0].why)}</div></div>`:''}
+ <div class="card"><h2>Your details</h2><div class="row"><input data-keep="1" id="pn" type="text" placeholder="Full name" value="${esc(me.name||S.me.name||'')}"><input data-keep="1" id="pp" type="tel" placeholder="WhatsApp number" value="${esc(me.phone||'')}"><input data-keep="1" id="pe" type="email" placeholder="Email" value="${esc(me.email||S.me.email||'')}"></div></div>
+ <div class="card"><h2>Pick a date & 10-minute slot</h2><input type="date" id="bd" value="${d}" min="${today()}">
+ <div class="slots" style="margin-top:10px">${sl.length?sl.map(t=>{const s=state(d,t);return `<button class="t ${s!=='free'?'x':''}" ${s!=='free'?'disabled':''} data-bk="${d}|${t}">${t}</button>`}).join(''):'<span class="mu">No availability on this date.</span>'}</div></div>`);
+ $('#bd').onchange=e=>{S.date=e.target.value;vBook()};
+ $('#view').querySelectorAll('[data-bk]').forEach(b=>b.onclick=()=>book(...b.dataset.bk.split('|')));
+}
+async function book(d,t){
+ const name=$('#pn').value.trim(),phone=$('#pp').value.trim(),email=$('#pe').value.trim();
+ if(!name||!phone)return toast('Please enter your name and WhatsApp number');
+ try{const ex=(await S.db.doc('taken/'+key(d,t)).get()).data();
+  if(ex&&ex.status!=='CANCELLED'&&!(ex.status==='HOLD'&&ex.holdUntil<Date.now()))return toast('Sorry, that slot was just taken');
+  const id='BK'+Date.now().toString(36).toUpperCase(),hold=(S.settings.hold||10)*60000;
+  await S.db.doc('taken/'+key(d,t)).set({by:S.uid,status:'HOLD',holdUntil:Date.now()+hold});
+  const cur=S.bks[S.uid]||{};await saveBk(S.uid,{name,phone,email,items:[...(cur.items||[]),{id,date:d,time:t,status:'PENDING_PAYMENT',holdUntil:Date.now()+hold}]});
+  S.tab='mine';render();toast('Slot held. Complete payment below to confirm.')}catch(e){toast('Booking failed: '+e.message)}
+}
+function vMine(){
+ const items=myItems().slice().reverse();
+ V(`<div class="card"><h2>My bookings</h2>${items.length?items.map(b=>{const exp=b.status==='PENDING_PAYMENT'&&b.holdUntil<Date.now();return `<div class="bk"><b>${fmtD(b.date)} · ${b.time}</b> ${stBadge(exp?'CANCELLED':b.status)} <span class="mu">ID ${b.id}</span>
+ ${b.status==='PENDING_PAYMENT'&&!exp?`<div class="note">Pay ₹${esc(S.settings.fee||0)} to <b>${esc(S.settings.vpa||'(host UPI not set)')}</b> within ${Math.max(0,Math.ceil((b.holdUntil-Date.now())/60000))} min.<div id="qr_${b.id}" style="margin:8px 0;background:#fff;padding:8px;display:inline-block;border-radius:8px"></div>
+ <div class="row"><a href="${esc(upiLink(b))}"><button>Pay with UPI app</button></a><input data-keep="1" id="u_${b.id}" type="text" placeholder="UTR / transaction ref"><button class="p" data-u="${b.id}">Submit payment</button></div></div>`:''}
+ ${b.status==='PAYMENT_SUBMITTED'?'<div class="note">Payment submitted. Waiting for the host to confirm.</div>':''}
+ ${b.status==='CONFIRMED'?`<div class="note ok">Confirmed for ${fmtD(b.date)} at ${b.time}.</div>`:''}
+ ${['PENDING_PAYMENT','PAYMENT_SUBMITTED','CONFIRMED'].includes(b.status)&&!exp?`<button class="d" data-c="${b.id}">Cancel</button>`:''}</div>`}).join(''):'<p class="mu">No bookings yet.</p>'}</div>
+ <div class="card"><h2>My consultation records</h2><p class="mu">🔒 Only you and your host can see these.</p>${recordsHtml(S.uid)}</div>`);
+ items.forEach(b=>{const q=$('#qr_'+b.id);if(q&&window.QRCode&&S.settings.vpa)new QRCode(q,{text:upiLink(b),width:150,height:150})});
+ $('#view').querySelectorAll('[data-u]').forEach(b=>b.onclick=()=>submitPay(b.dataset.u));
+ $('#view').querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>cancelMine(b.dataset.c));
+}
+async function submitPay(id){
+ const utr=($('#u_'+id).value||'').trim();if(utr.length<6)return toast('Enter a valid UTR / reference');
+ if(Object.values(S.bks).some(u=>(u.items||[]).some(i=>i.utr===utr)))return toast('This UTR was already used');
+ const u=S.bks[S.uid],it=u.items.find(x=>x.id===id);it.status='PAYMENT_SUBMITTED';it.utr=utr;
+ try{await saveBk(S.uid,u);await S.db.doc('taken/'+key(it.date,it.time)).set({by:S.uid,status:'BOOKED'});toast('Submitted. The host will confirm shortly.')}catch(e){toast('Failed: '+e.message)}
+}
+async function cancelMine(id){
+ const u=S.bks[S.uid],it=u.items.find(x=>x.id===id);it.status='CANCELLED';
+ try{await saveBk(S.uid,u);await S.db.doc('taken/'+key(it.date,it.time)).set({by:S.uid,status:'CANCELLED'});toast('Cancelled; slot released')}catch(e){toast('Failed: '+e.message)}
+}
+init();
+</script></body></html>
